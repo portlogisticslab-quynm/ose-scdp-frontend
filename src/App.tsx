@@ -110,7 +110,8 @@ export default function App() {
               onDoc={(d, vid) => load(d, vid)}
               onRun={(r, d, vid) => { load(d, vid).then(() => { setRun(r); setTab("07 Replay 2D/3D"); }); }} />
           )}
-          <DataTab cases={cases} doc={doc} issues={issues} onLoad={(d) => load(d)} onError={fail} plan={me?.plan ?? "pro"} />
+          <DataTab cases={cases} doc={doc} issues={issues} onLoad={(d) => load(d)} onError={fail} plan={me?.plan ?? "pro"}
+            onRun={() => setTab("05 Tối ưu & DES")} onScenarios={() => setTab("09 Kịch bản")} />
         </div>
       )}
       {tab === "02 Bay plan" && doc && (<div className="space-y-3"><BayLegend /><BayPlan doc={doc} /></div>)}
@@ -156,8 +157,9 @@ export default function App() {
   );
 }
 
-function DataTab({ cases, doc, issues, onLoad, onError, plan }: { cases: { id: string; title: string; containers: number; data_status: string }[];
-  doc: ScdpDoc | null; issues: Issue[]; onLoad: (d: ScdpDoc) => void; onError: (e: unknown) => void; plan: "pro" | "demo" }) {
+function DataTab({ cases, doc, issues, onLoad, onError, plan, onRun, onScenarios }: { cases: { id: string; title: string; containers: number; data_status: string }[];
+  doc: ScdpDoc | null; issues: Issue[]; onLoad: (d: ScdpDoc) => void; onError: (e: unknown) => void; plan: "pro" | "demo";
+  onRun: () => void; onScenarios: () => void }) {
   const file = useRef<HTMLInputElement>(null);
   const counts = useMemo(() => {
     if (!doc) return null;
@@ -195,6 +197,12 @@ function DataTab({ cases, doc, issues, onLoad, onError, plan }: { cases: { id: s
             ({Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(", ")}) · {doc.scenario.qc_ids.length} QC · {doc.trucks.count} xe ·
             dữ liệu <b>{doc.meta.data_status}</b></p>
           <IssuesTable issues={issues} />
+          {!issues.some((i) => i.severity === "ERROR") && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button onClick={onRun} className="rounded bg-sky-700 px-4 py-1.5 text-sm font-medium text-white">Chạy ca này →</button>
+              <button onClick={onScenarios} className="rounded border border-sky-700 px-4 py-1.5 text-sm text-sky-700">So sánh kịch bản →</button>
+            </div>
+          )}
         </div>
       )}
     </section>
@@ -460,60 +468,98 @@ function ReplicationTab({ doc, run }: { doc: ScdpDoc; run: RunResult }) {
 type Plan = "B1" | "B1S" | "OPT";
 interface ScenarioRow { label: string; plan: Plan; trucks: number; r?: RunResult; err?: string }
 
+function truckLevels(base: number): string {
+  const v = [base / 2, (base * 2) / 3, (base * 5) / 6, base, base * 1.5].map((x) => Math.max(1, Math.round(x)));
+  return [...new Set(v)].sort((a, b) => a - b).join(", ");
+}
+
 function ScenarioTab({ doc, ortools, onError }: { doc: ScdpDoc; ortools: boolean; onError: (e: unknown) => void }) {
   const [rows, setRows] = useState<ScenarioRow[]>([]);
   const [busy, setBusy] = useState(false);
   const base = doc.trucks.count;
+  const nq = doc.scenario.qc_ids.length;
+  const [levels, setLevels] = useState(() => truckLevels(base));
+  const [withOpt, setWithOpt] = useState(ortools);
+  const [optLimit, setOptLimit] = useState(60);
+  const truckList = levels.split(/[,;\s]+/).map((x) => parseInt(x, 10)).filter((x) => x > 0 && x <= 500);
   async function go() {
     const plan: ScenarioRow[] = [
       { label: "B1 – theo quy tắc", plan: "B1", trucks: base },
       { label: "B1S – chia đều", plan: "B1S", trucks: base },
-      ...(ortools ? [{ label: "Tối ưu CP-SAT", plan: "OPT" as Plan, trucks: base }] : []),
-      { label: `B1S – xe × 0,5 (${Math.max(1, Math.round(base / 2))})`, plan: "B1S", trucks: Math.max(1, Math.round(base / 2)) },
-      { label: `B1S – xe × 1,5 (${Math.round(base * 1.5)})`, plan: "B1S", trucks: Math.round(base * 1.5) },
+      ...(ortools && withOpt ? [{ label: `Tối ưu CP-SAT (${optLimit} s)`, plan: "OPT" as Plan, trucks: base }] : []),
+      ...[...new Set(truckList)].filter((x) => x !== base).sort((a, b) => a - b)
+        .map((x) => ({ label: `B1S – ${x} xe`, plan: "B1S" as Plan, trucks: x })),
     ];
     setRows(plan); setBusy(true);
     const out: ScenarioRow[] = [];
     for (const row of plan) {
       const d = { ...doc, trucks: { ...doc.trucks, count: row.trucks }, scenario: { ...doc.scenario, des_mode: "DETERMINISTIC", replications: 1 } };
-      try { out.push({ ...row, r: await api.run(d as ScdpDoc, row.plan, 30) }); } catch (e) { out.push({ ...row, err: String(e) }); onError(e); }
+      try { out.push({ ...row, r: await api.run(d as ScdpDoc, row.plan, optLimit) }); } catch (e) { out.push({ ...row, err: String(e) }); onError(e); }
       setRows([...out, ...plan.slice(out.length)]);
     }
     setBusy(false);
   }
-  const ok = rows.filter((x) => x.r);
+  const fellBack = (x: ScenarioRow) => !!x.r?.chosen?.reason;
+  const ok = rows.filter((x) => x.r && !fellBack(x));
   const best = ok.length ? Math.min(...ok.map((x) => x.r!.kpi.makespan_s)) : 0;
+  // trucks: smallest fleet within 1 % of the best B1S result
+  const tr = rows.filter((x) => x.r && x.plan === "B1S").sort((a, b) => a.trucks - b.trucks);
+  const bestB1S = tr.length ? Math.min(...tr.map((x) => x.r!.kpi.makespan_s)) : 0;
+  const knee = tr.find((x) => x.r!.kpi.makespan_s <= bestB1S * 1.01);
   const W = 960, bh = 22;
-  const maxv = ok.length ? Math.max(...ok.map((x) => x.r!.kpi.makespan_s)) : 1;
+  const shown = rows.filter((x) => x.r);
+  const maxv = shown.length ? Math.max(...shown.map((x) => x.r!.kpi.makespan_s)) : 1;
   return (
     <section className="space-y-3">
-      <div className="flex items-center gap-3">
-        <button onClick={go} disabled={busy} className="rounded bg-sky-700 px-4 py-1.5 text-sm font-medium text-white disabled:opacity-50">{busy ? "Đang chạy…" : "Chạy so sánh"}</button>
-        <span className="text-xs text-slate-500">Cùng một bộ dữ liệu (cùng hash đầu vào), DES tất định; độ nhạy theo số xe (AC-10, AC-11).</span>
+      <div className="flex flex-wrap items-end gap-3 rounded border border-slate-200 bg-white p-3 text-sm">
+        <label>Số xe để so sánh (B1S)
+          <input value={levels} onChange={(e) => setLevels(e.target.value)} className="ml-2 w-48 rounded border px-2 py-1" placeholder="9, 12, 15, 18, 27" />
+        </label>
+        <span className="text-xs text-slate-500">hiện có {base} xe · {nq} QC</span>
+        {ortools && (
+          <label className="flex items-center gap-1"><input type="checkbox" checked={withOpt} onChange={(e) => setWithOpt(e.target.checked)} />
+            Tối ưu CP-SAT, giới hạn
+            <input type="number" min={10} max={120} value={optLimit} onChange={(e) => setOptLimit(Number(e.target.value))} className="w-16 rounded border px-1 py-0.5" /> s
+          </label>
+        )}
+        <button onClick={go} disabled={busy || !truckList.length} className="rounded bg-sky-700 px-4 py-1.5 font-medium text-white disabled:opacity-50">{busy ? "Đang chạy…" : "Chạy so sánh"}</button>
+        <span className="w-full text-xs text-slate-500">Cùng một bộ dữ liệu, DES tất định (không phải trung bình ngẫu nhiên); độ nhạy theo số xe (AC-10, AC-11).</span>
       </div>
       {rows.length > 0 && (
         <table className="w-full rounded border border-slate-200 bg-white text-sm">
-          <thead><tr className="bg-slate-100 text-left"><th className="p-2">Kịch bản</th><th className="p-2">C_max</th><th className="p-2">So với tốt nhất</th>
+          <thead><tr className="bg-slate-100 text-left"><th className="p-2">Kịch bản</th><th className="p-2">Xe/QC</th><th className="p-2">C_max</th>
+            <th className="p-2">So với tốt nhất</th><th className="p-2">So với cận dưới LB</th>
             <th className="p-2">GCR</th><th className="p-2">NCR</th><th className="p-2">Chờ xe (h)</th><th className="p-2">Ổn định FAIL</th></tr></thead>
-          <tbody>{rows.map((x) => (
-            <tr key={x.label} className="border-t">
-              <td className="p-2">{x.label}</td>
-              <td className="p-2">{x.r ? fmtTime(x.r.kpi.makespan_s) : x.err ? "lỗi" : "…"}</td>
-              <td className="p-2">{x.r ? (x.r.kpi.makespan_s === best ? "tốt nhất" : `+${n((x.r.kpi.makespan_s / best - 1) * 100, 1)} %`) : ""}</td>
-              <td className="p-2">{x.r ? n(x.r.kpi.gcr) : ""}</td><td className="p-2">{x.r ? n(x.r.kpi.ncr) : ""}</td>
-              <td className="p-2">{x.r ? n(Object.values(x.r.kpi.truck_wait_hours).reduce((a, b) => a + b, 0), 2) : ""}</td>
-              <td className="p-2">{x.r ? x.r.stability.summary.fail : ""}</td>
-            </tr>
-          ))}</tbody>
+          <tbody>{rows.map((x) => {
+            const fb = fellBack(x);
+            return (
+              <tr key={x.label} className={`border-t ${fb ? "text-slate-400" : ""}`}>
+                <td className="p-2">{x.label}{fb && <div className="text-xs">chưa có lịch trong {optLimit} s → dùng B1S</div>}</td>
+                <td className="p-2">{n(x.trucks / nq, 2)}</td>
+                <td className="p-2">{x.r ? fmtTime(x.r.kpi.makespan_s) : x.err ? "lỗi" : "…"}</td>
+                <td className="p-2">{x.r && !fb ? (x.r.kpi.makespan_s === best ? "tốt nhất" : `+${n((x.r.kpi.makespan_s / best - 1) * 100, 1)} %`) : ""}</td>
+                <td className="p-2">{x.r ? `+${n((x.r.kpi.makespan_s / x.r.lower_bound.lb - 1) * 100, 1)} %` : ""}</td>
+                <td className="p-2">{x.r ? n(x.r.kpi.gcr) : ""}</td><td className="p-2">{x.r ? n(x.r.kpi.ncr) : ""}</td>
+                <td className="p-2">{x.r ? n(Object.values(x.r.kpi.truck_wait_hours).reduce((a, b) => a + b, 0), 2) : ""}</td>
+                <td className={`p-2 ${x.r && x.r.stability.summary.fail > 0 ? "font-semibold text-red-700" : ""}`}>{x.r ? x.r.stability.summary.fail : ""}</td>
+              </tr>
+            );
+          })}</tbody>
         </table>
       )}
-      {ok.length > 0 && (
-        <svg viewBox={`0 0 ${W} ${ok.length * (bh + 8) + 10}`} className="w-full rounded border border-slate-200 bg-white">
-          {ok.map((x, i) => (
+      {!busy && knee && tr.length > 1 && (
+        <p className="rounded border border-emerald-200 bg-emerald-50 p-2 text-sm text-emerald-900">
+          Số xe nhỏ nhất cho C_max trong 1 % so với tốt nhất (B1S): <b>{knee.trucks} xe</b> ({n(knee.trucks / nq, 1)} xe/QC).
+          Ít xe hơn thì QC phải chờ xe; nhiều xe hơn gần như không rút ngắn thời gian tàu nằm cảng.
+        </p>
+      )}
+      {shown.length > 0 && (
+        <svg viewBox={`0 0 ${W} ${shown.length * (bh + 8) + 10}`} className="w-full rounded border border-slate-200 bg-white">
+          {shown.map((x, i) => (
             <g key={x.label}>
-              <text x={6} y={i * (bh + 8) + 20} fontSize={11} fill="#0f172a">{x.label}</text>
+              <text x={6} y={i * (bh + 8) + 20} fontSize={11} fill={fellBack(x) ? "#94a3b8" : "#0f172a"}>{x.label}</text>
               <rect x={260} y={i * (bh + 8) + 6} width={((W - 360) * x.r!.kpi.makespan_s) / maxv} height={bh}
-                fill={x.r!.kpi.makespan_s === best ? "#059669" : "#38bdf8"} />
+                fill={fellBack(x) ? "#cbd5e1" : x.r!.kpi.makespan_s === best ? "#059669" : x.r!.stability.summary.fail > 0 ? "#f87171" : "#38bdf8"} />
               <text x={266 + ((W - 360) * x.r!.kpi.makespan_s) / maxv} y={i * (bh + 8) + 21} fontSize={10} fill="#334155">{fmtTime(x.r!.kpi.makespan_s)}</text>
             </g>
           ))}
