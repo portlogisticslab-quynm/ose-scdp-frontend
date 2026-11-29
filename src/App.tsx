@@ -222,7 +222,8 @@ function RunSummary({ run }: { run: RunResult }) {
       <Card label="C_max (DES)" value={fmtTime(k.makespan_s)} sub={`${n(k.makespan_s, 0)} s`} />
       <Card label="Cận dưới LB" value={fmtTime(run.lower_bound.lb)} sub={`khoảng cách ${n(((k.makespan_s - run.lower_bound.lb) / run.lower_bound.lb) * 100, 1)} %`} />
       <Card label="Solver" value={run.solver ? run.solver.status : `${run.plan} (không giải)`}
-        sub={run.solver ? `gap ${n(run.solver.gap * 100, 1)} % · ${n(run.solver.wall_s, 1)} s${run.chosen ? ` · dùng lịch ${run.chosen.kept} (DES: solver ${n(run.chosen.solver_des_s, 0)} s, B1S ${n(run.chosen.b1s_des_s, 0)} s)` : ""}` : `${run.plan}`} />
+        sub={run.chosen?.reason ? run.chosen.reason
+          : run.solver ? `gap ${n(run.solver.gap == null ? null : run.solver.gap * 100, 1)} % · ${n(run.solver.wall_s, 1)} s${run.chosen ? ` · dùng lịch ${run.chosen.kept} (DES: solver ${n(run.chosen.solver_des_s, 0)} s, B1S ${n(run.chosen.b1s_des_s, 0)} s)` : ""}` : `${run.plan}`} />
       <Card label="Bảo toàn container" value={run.conservation.length ? "LỖI" : "Đạt"} sub={run.conservation[0] ?? "mỗi container về bãi đúng 1 lần"} />
       {run.replications && (
         <Card label={`DES ngẫu nhiên (${run.replications.n} lần)`} value={fmtTime(run.replications.makespan_mean_s)}
