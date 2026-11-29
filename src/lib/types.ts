@@ -31,12 +31,14 @@ export interface Kpi { makespan_s: number; container_moves: number; hatch_moves:
 export interface RunResult {
   run_hash: string; engine_version: string; plan: "B1" | "B1S" | "OPT";
   lower_bound: { lb: number; lb_work: number; lb_bay: number; lb_path: number; work_s: number };
-  solver: null | { status: string; makespan: number | null; bound: number | null; gap: number | null; wall_s: number };
+  solver: null | { status: string; makespan: number | null; bound: number | null; gap: number | null; wall_s: number;
+    params?: { mode?: string; gap_vs_lb?: number; blocks?: number } };
   sequences: Record<string, string[]>; kpi: Kpi; events: SimEvent[]; vessel_end_s: number; conservation: string[];
   stability: { summary: { checkpoints: number; by_status: Record<string, number>; pass: number; fail: number;
       max_abs_heel_deg?: number; min_gmcorr_m?: number };
     checkpoints: Checkpoint[] };
-  chosen?: null | { solver_des_s: number | null; b1s_des_s: number | null; kept: "OPT" | "B1S"; reason?: string };
+  chosen?: null | { solver_des_s: number | null; b1s_des_s: number | null; kept: "OPT" | "B1S"; reason?: string;
+    solver_fail?: number; b1s_fail?: number };
   stability_loop?: null | { status: string; iterations: number;
     cuts: { iteration: number; before: string; after: string; t_s: number; limit: string | null }[] };
   replications?: { n: number; makespan_mean_s: number; makespan_sd_s: number; makespan_p90_s: number; makespans_s: number[] };

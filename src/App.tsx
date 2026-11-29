@@ -233,7 +233,9 @@ function RunSummary({ run }: { run: RunResult }) {
       <Card label="Cận dưới LB" value={fmtTime(run.lower_bound.lb)} sub={`khoảng cách ${n(((k.makespan_s - run.lower_bound.lb) / run.lower_bound.lb) * 100, 1)} %`} />
       <Card label="Solver" value={run.solver ? run.solver.status : `${run.plan} (không giải)`}
         sub={run.chosen?.reason ? run.chosen.reason
-          : run.solver ? `gap ${n(run.solver.gap == null ? null : run.solver.gap * 100, 1)} % · ${n(run.solver.wall_s, 1)} s${run.chosen ? ` · dùng lịch ${run.chosen.kept} (DES: solver ${n(run.chosen.solver_des_s, 0)} s, B1S ${n(run.chosen.b1s_des_s, 0)} s)` : ""}` : `${run.plan}`} />
+          : run.solver ? `${run.solver.params?.mode === "blocks"
+              ? `mô hình khối (${run.solver.params.blocks ?? "?"} khối) · cách LB ${n((run.solver.params.gap_vs_lb ?? 0) * 100, 1)} %`
+              : `gap ${n(run.solver.gap == null ? null : run.solver.gap * 100, 1)} %`} · ${n(run.solver.wall_s, 1)} s${run.chosen ? ` · dùng lịch ${run.chosen.kept} (DES: solver ${n(run.chosen.solver_des_s, 0)} s, B1S ${n(run.chosen.b1s_des_s, 0)} s)` : ""}` : `${run.plan}`} />
       <Card label="Bảo toàn container" value={run.conservation.length ? "LỖI" : "Đạt"} sub={run.conservation[0] ?? "mỗi container về bãi đúng 1 lần"} />
       {run.replications && (
         <Card label={`DES ngẫu nhiên (${run.replications.n} lần)`} value={fmtTime(run.replications.makespan_mean_s)}
@@ -536,7 +538,7 @@ function ScenarioTab({ doc, ortools, onError }: { doc: ScdpDoc; ortools: boolean
             const fb = fellBack(x);
             return (
               <tr key={x.label} className={`border-t ${fb ? "text-slate-400" : ""}`}>
-                <td className="p-2">{x.label}{fb && <div className="text-xs">chưa có lịch trong {optLimit} s → dùng B1S</div>}</td>
+                <td className="p-2">{x.label}{fb && <div className="text-xs">{x.r!.chosen!.reason}</div>}</td>
                 <td className="p-2">{n(x.trucks / nq, 2)}</td>
                 <td className="p-2">{x.r ? fmtTime(x.r.kpi.makespan_s) : x.err ? "lỗi" : "…"}</td>
                 <td className="p-2">{x.r && !fb ? (x.r.kpi.makespan_s === best ? "tốt nhất" : `+${n((x.r.kpi.makespan_s / best - 1) * 100, 1)} %`) : ""}</td>
